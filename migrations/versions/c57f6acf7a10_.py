@@ -1,8 +1,8 @@
 """empty message
 
-Revision ID: f66b7ed43a4c
+Revision ID: c57f6acf7a10
 Revises: 
-Create Date: 2026-11-26 14:44:41.240538
+Create Date: 2026-11-30 17:47:10.805733
 
 """
 from alembic import op
@@ -10,7 +10,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision = 'f66b7ed43a4c'
+revision = 'c57f6acf7a10'
 down_revision = None
 branch_labels = None
 depends_on = None

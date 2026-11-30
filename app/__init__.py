@@ -30,8 +30,9 @@ def create_app():
         Roles, Categoria, Usuarios, Prenda, Inventario,
         Reserva, Detalle_Reserva, Comprobante, Cita, AuditEvent
     )
-    from app.models.audit_event import register_audit_listeners
+    from app.models.audit_event import record_validation_failure, register_audit_listeners
     register_audit_listeners()
+    app.after_request(record_validation_failure)
     
     # Registrar Blueprints
     from app.routes.home_bp import home_bp

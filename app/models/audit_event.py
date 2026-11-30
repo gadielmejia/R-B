@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
+import re
 
 from flask import current_app, has_request_context, request
 from sqlalchemy import event, inspect
@@ -22,6 +23,8 @@ class AuditEvent(db.Model):
 
 
 _SENSITIVE_FIELDS = {'Contrasena'}
+_SINGLE_REQUIRED_FIELD = re.compile(r"El campo ['\"]([^'\"]+)['\"] es requerido", re.IGNORECASE)
+_MULTIPLE_REQUIRED_FIELDS = re.compile(r"Campos requeridos:\s*([^\n.]+)", re.IGNORECASE)
 
 
 def _json_value(value):
@@ -67,6 +70,56 @@ def _actor_user_id():
         current_app.logger.warning('Could not attribute audit event to an invalid bearer token')
         return None
     return payload.get('idUsuario')
+
+
+def _validation_fields(response, submitted_fields):
+    body = response.get_json(silent=True)
+    message = body.get('message') if isinstance(body, dict) else None
+    if not isinstance(message, str):
+        return []
+
+    fields = set(_SINGLE_REQUIRED_FIELD.findall(message))
+    if 'correo y contraseña son requeridos' in message.lower():
+        fields.update(('correo', 'Contrasena'))
+    for match in _MULTIPLE_REQUIRED_FIELDS.findall(message):
+        fields.update(field.strip() for field in match.split(',') if field.strip())
+    return sorted(fields - set(submitted_fields))
+
+
+def record_validation_failure(response):
+    if not has_request_context() or request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
+        return response
+
+    is_login_failure = request.endpoint == 'auth.login' and response.status_code == 401
+    if response.status_code not in (400, 422) and not is_login_failure:
+        return response
+
+    if request.is_json:
+        payload = request.get_json(silent=True)
+        submitted_fields = sorted(payload.keys()) if isinstance(payload, dict) else []
+    else:
+        submitted_fields = sorted(set(request.form.keys()) | set(request.files.keys()))
+
+    view_args = request.view_args or {}
+    entity_id = next(
+        (str(value) for key, value in view_args.items() if key == 'id' or key.endswith('_id')),
+        'form',
+    )
+    db.session.rollback()
+    db.session.add(AuditEvent(
+        entity_type=request.endpoint or 'api.form',
+        entity_id=entity_id,
+        action='invalid',
+        actor_user_id=_actor_user_id(),
+        changes={
+            'result': 'validation_failed',
+            'status_code': response.status_code,
+            'submitted_fields': submitted_fields,
+            'missing_fields': _validation_fields(response, submitted_fields),
+        },
+    ))
+    db.session.commit()
+    return response
 
 
 def _capture_changes(session, flush_context, instances):

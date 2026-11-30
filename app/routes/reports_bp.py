@@ -46,6 +46,31 @@ _BUSINESS_DATE_FIELDS = {
     Reserva: ('fecha_reserva', 'fecha_evento', 'fecha_inicio', 'fecha_fin', 'fecha_devolucion'),
     Cita: ('fecha_cita',),
 }
+_REPORTABLE_RECORDS = (
+    (
+        Reserva,
+        ('created_at', 'updated_at', *_BUSINESS_DATE_FIELDS[Reserva]),
+        (
+            'id_cliente',
+            'id_administrador',
+            'fecha_reserva',
+            'fecha_evento',
+            'fecha_inicio',
+            'fecha_fin',
+            'estado',
+        ),
+    ),
+    (
+        Cita,
+        ('created_at', 'updated_at', *_BUSINESS_DATE_FIELDS[Cita]),
+        ('id_administrador', 'id_cliente', 'fecha_cita', 'estado'),
+    ),
+    (
+        Comprobante,
+        ('created_at', 'updated_at'),
+        ('idReserva', 'numero_comprobante', 'tipo_comprobante', 'monto_total', 'estado'),
+    ),
+)
 
 
 def _excel_safe(value):
@@ -166,6 +191,41 @@ def _current_period_records(start, end):
         yield detail, f'Reserva: {_matching_date_labels(reservation, reservation_date_fields, start, end)}'
 
 
+def _period_date_clause(model, date_fields, start, end):
+    date_filters = []
+    for field in date_fields:
+        column = getattr(model, field)
+        lower_bound, upper_bound = _date_bounds(column, start, end)
+        date_filters.append((column >= lower_bound) & (column < upper_bound))
+    return or_(*date_filters)
+
+
+def _has_incomplete_reportable_records(start, end):
+    for model, date_fields, required_fields in _REPORTABLE_RECORDS:
+        incomplete_fields = [getattr(model, field).is_(None) for field in required_fields]
+        if (
+            model.query
+            .filter(_period_date_clause(model, date_fields, start, end), or_(*incomplete_fields))
+            .first()
+            is not None
+        ):
+            return True
+    return False
+
+
+def _has_current_period_records(start, end):
+    for model, date_fields, required_fields in _REPORTABLE_RECORDS:
+        complete_fields = [getattr(model, field).isnot(None) for field in required_fields]
+        if (
+            model.query
+            .filter(_period_date_clause(model, date_fields, start, end), *complete_fields)
+            .first()
+            is not None
+        ):
+            return True
+    return False
+
+
 @reports_bp.route('/trimestral/excel', methods=['GET'])
 @admin_required
 def download_quarterly_report():
@@ -175,6 +235,12 @@ def download_quarterly_report():
         return response_error("Los parámetros 'year' y 'quarter' son requeridos", 400)
     if year < 1 or year > 9998:
         return response_error("'year' debe estar entre 1 y 9998", 400)
+    current_year = datetime.utcnow().year
+    if year not in (current_year - 1, current_year):
+        return response_error(
+            f"Solo se permiten reportes de los dos años calendario más recientes ({current_year - 1}-{current_year})",
+            400,
+        )
     if quarter not in (1, 2, 3, 4):
         return response_error("'quarter' debe estar entre 1 y 4", 400)
 
@@ -187,6 +253,16 @@ def download_quarterly_report():
     period = (AuditEvent.occurred_at >= start, AuditEvent.occurred_at < end)
 
     event_count = AuditEvent.query.filter(*period).count()
+    if _has_incomplete_reportable_records(start, end):
+        return response_error(
+            "Hay reservas, citas o comprobantes incompletos en el trimestre; completa sus campos obligatorios antes de descargar el reporte",
+            422,
+        )
+    if event_count == 0 and not _has_current_period_records(start, end):
+        return response_error(
+            "No hay datos para el trimestre solicitado; no se puede generar el reporte",
+            404,
+        )
     if event_count > _EXCEL_MAX_DATA_ROWS:
         return response_error(
             "El trimestre supera el máximo de filas que admite una hoja de Excel",
